@@ -13,4 +13,3 @@ export interface ClientObj {
 }
 
 export const rooms = new Map<string, Set<ClientObj>>();
-export const documentStates = new Map<string, string>();

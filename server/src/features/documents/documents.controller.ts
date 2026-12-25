@@ -4,6 +4,7 @@ import { AuthRequest } from "../../core/middleware";
 
 export const getDocuments = async (req: AuthRequest, res: Response) => {
   const docs = await prisma.document.findMany({
+    omit: { content: true },
     where: {
       OR: [
         { ownerId: req.userId },

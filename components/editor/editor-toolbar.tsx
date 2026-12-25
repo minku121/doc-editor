@@ -1,6 +1,6 @@
 "use client";
 
-import { Editor } from "@tiptap/react";
+import { Editor, useEditorState } from "@tiptap/react";
 import {
   Undo,
   Redo,
@@ -30,13 +30,35 @@ interface EditorToolbarProps {
 }
 
 export function EditorToolbar({ editor, role, onOpenImageModal }: EditorToolbarProps) {
+  const state = useEditorState({
+    editor,
+    selector: ({ editor: current }) => ({
+      canUndo: current?.can().undo(),
+      canRedo: current?.can().redo(),
+      heading1: current?.isActive("heading", { level: 1 }),
+      heading2: current?.isActive("heading", { level: 2 }),
+      heading3: current?.isActive("heading", { level: 3 }),
+      bold: current?.isActive("bold"),
+      italic: current?.isActive("italic"),
+      underline: current?.isActive("underline"),
+      strike: current?.isActive("strike"),
+      highlight: current?.isActive("highlight"),
+      left: current?.isActive({ textAlign: "left" }),
+      center: current?.isActive({ textAlign: "center" }),
+      right: current?.isActive({ textAlign: "right" }),
+      bulletList: current?.isActive("bulletList"),
+      orderedList: current?.isActive("orderedList"),
+      blockquote: current?.isActive("blockquote"),
+      codeBlock: current?.isActive("codeBlock"),
+    }),
+  });
   const isViewer = role === "VIEWER";
 
   return (
     <div className="border-b border-[var(--border-color)] bg-[var(--bg-surface)] px-4 py-1.5 flex items-center gap-1 flex-wrap shrink-0">
       <button
         onClick={() => editor?.chain().focus().undo().run()}
-        disabled={!editor?.can().undo() || isViewer}
+        disabled={!state?.canUndo || isViewer}
         className="p-1.5 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] disabled:opacity-30"
         title="Undo"
       >
@@ -44,7 +66,7 @@ export function EditorToolbar({ editor, role, onOpenImageModal }: EditorToolbarP
       </button>
       <button
         onClick={() => editor?.chain().focus().redo().run()}
-        disabled={!editor?.can().redo() || isViewer}
+        disabled={!state?.canRedo || isViewer}
         className="p-1.5 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] disabled:opacity-30"
         title="Redo"
       >
@@ -79,7 +101,7 @@ export function EditorToolbar({ editor, role, onOpenImageModal }: EditorToolbarP
         disabled={isViewer}
         onClick={() => editor?.chain().focus().toggleHeading({ level: 1 }).run()}
         className={`p-1.5 rounded text-xs font-semibold ${
-          editor?.isActive("heading", { level: 1 })
+          state?.heading1
             ? "bg-[var(--bg-muted)] text-[var(--text-primary)]"
             : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
         }`}
@@ -91,7 +113,7 @@ export function EditorToolbar({ editor, role, onOpenImageModal }: EditorToolbarP
         disabled={isViewer}
         onClick={() => editor?.chain().focus().toggleHeading({ level: 2 }).run()}
         className={`p-1.5 rounded text-xs font-semibold ${
-          editor?.isActive("heading", { level: 2 })
+          state?.heading2
             ? "bg-[var(--bg-muted)] text-[var(--text-primary)]"
             : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
         }`}
@@ -103,7 +125,7 @@ export function EditorToolbar({ editor, role, onOpenImageModal }: EditorToolbarP
         disabled={isViewer}
         onClick={() => editor?.chain().focus().toggleHeading({ level: 3 }).run()}
         className={`p-1.5 rounded text-xs font-semibold ${
-          editor?.isActive("heading", { level: 3 })
+          state?.heading3
             ? "bg-[var(--bg-muted)] text-[var(--text-primary)]"
             : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
         }`}
@@ -118,7 +140,7 @@ export function EditorToolbar({ editor, role, onOpenImageModal }: EditorToolbarP
         disabled={isViewer}
         onClick={() => editor?.chain().focus().toggleBold().run()}
         className={`p-1.5 rounded ${
-          editor?.isActive("bold")
+          state?.bold
             ? "bg-[var(--bg-muted)] text-[var(--text-primary)] font-bold"
             : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
         }`}
@@ -130,7 +152,7 @@ export function EditorToolbar({ editor, role, onOpenImageModal }: EditorToolbarP
         disabled={isViewer}
         onClick={() => editor?.chain().focus().toggleItalic().run()}
         className={`p-1.5 rounded ${
-          editor?.isActive("italic")
+          state?.italic
             ? "bg-[var(--bg-muted)] text-[var(--text-primary)]"
             : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
         }`}
@@ -142,7 +164,7 @@ export function EditorToolbar({ editor, role, onOpenImageModal }: EditorToolbarP
         disabled={isViewer}
         onClick={() => editor?.chain().focus().toggleUnderline().run()}
         className={`p-1.5 rounded ${
-          editor?.isActive("underline")
+          state?.underline
             ? "bg-[var(--bg-muted)] text-[var(--text-primary)]"
             : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
         }`}
@@ -154,7 +176,7 @@ export function EditorToolbar({ editor, role, onOpenImageModal }: EditorToolbarP
         disabled={isViewer}
         onClick={() => editor?.chain().focus().toggleStrike().run()}
         className={`p-1.5 rounded ${
-          editor?.isActive("strike")
+          state?.strike
             ? "bg-[var(--bg-muted)] text-[var(--text-primary)]"
             : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
         }`}
@@ -187,7 +209,7 @@ export function EditorToolbar({ editor, role, onOpenImageModal }: EditorToolbarP
           }
         }}
         className={`p-1.5 rounded ${
-          editor?.isActive("highlight")
+          state?.highlight
             ? "bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-200"
             : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
         }`}
@@ -202,7 +224,7 @@ export function EditorToolbar({ editor, role, onOpenImageModal }: EditorToolbarP
         disabled={isViewer}
         onClick={() => editor?.chain().focus().setTextAlign("left").run()}
         className={`p-1.5 rounded ${
-          editor?.isActive({ textAlign: "left" })
+          state?.left
             ? "bg-[var(--bg-muted)] text-[var(--text-primary)]"
             : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
         }`}
@@ -214,7 +236,7 @@ export function EditorToolbar({ editor, role, onOpenImageModal }: EditorToolbarP
         disabled={isViewer}
         onClick={() => editor?.chain().focus().setTextAlign("center").run()}
         className={`p-1.5 rounded ${
-          editor?.isActive({ textAlign: "center" })
+          state?.center
             ? "bg-[var(--bg-muted)] text-[var(--text-primary)]"
             : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
         }`}
@@ -226,7 +248,7 @@ export function EditorToolbar({ editor, role, onOpenImageModal }: EditorToolbarP
         disabled={isViewer}
         onClick={() => editor?.chain().focus().setTextAlign("right").run()}
         className={`p-1.5 rounded ${
-          editor?.isActive({ textAlign: "right" })
+          state?.right
             ? "bg-[var(--bg-muted)] text-[var(--text-primary)]"
             : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
         }`}
@@ -241,7 +263,7 @@ export function EditorToolbar({ editor, role, onOpenImageModal }: EditorToolbarP
         disabled={isViewer}
         onClick={() => editor?.chain().focus().toggleBulletList().run()}
         className={`p-1.5 rounded ${
-          editor?.isActive("bulletList")
+          state?.bulletList
             ? "bg-[var(--bg-muted)] text-[var(--text-primary)]"
             : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
         }`}
@@ -253,7 +275,7 @@ export function EditorToolbar({ editor, role, onOpenImageModal }: EditorToolbarP
         disabled={isViewer}
         onClick={() => editor?.chain().focus().toggleOrderedList().run()}
         className={`p-1.5 rounded ${
-          editor?.isActive("orderedList")
+          state?.orderedList
             ? "bg-[var(--bg-muted)] text-[var(--text-primary)]"
             : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
         }`}
@@ -265,7 +287,7 @@ export function EditorToolbar({ editor, role, onOpenImageModal }: EditorToolbarP
         disabled={isViewer}
         onClick={() => editor?.chain().focus().toggleBlockquote().run()}
         className={`p-1.5 rounded ${
-          editor?.isActive("blockquote")
+          state?.blockquote
             ? "bg-[var(--bg-muted)] text-[var(--text-primary)]"
             : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
         }`}
@@ -277,7 +299,7 @@ export function EditorToolbar({ editor, role, onOpenImageModal }: EditorToolbarP
         disabled={isViewer}
         onClick={() => editor?.chain().focus().toggleCodeBlock().run()}
         className={`p-1.5 rounded ${
-          editor?.isActive("codeBlock")
+          state?.codeBlock
             ? "bg-[var(--bg-muted)] text-[var(--text-primary)]"
             : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
         }`}

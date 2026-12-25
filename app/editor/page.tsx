@@ -4,7 +4,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
-import Underline from "@tiptap/extension-underline";
+import Collaboration from "@tiptap/extension-collaboration";
+import { createDocument } from "@tiptap/core";
+import { prosemirrorToYXmlFragment } from "@tiptap/y-tiptap";
+import * as Y from "yjs";
 import TextAlign from "@tiptap/extension-text-align";
 import FontFamily from "@tiptap/extension-font-family";
 import { TextStyle } from "@tiptap/extension-text-style";
@@ -23,6 +26,7 @@ const WS_URL = API_URL.replace(/^http/, "ws");
 export default function EditorPage() {
   const router = useRouter();
   const socketRef = useRef<WebSocket | null>(null);
+  const [shared] = useState(() => new Y.Doc());
   const [user, setUser] = useState<User | null>(null);
   const [isAuthLoading, setIsAuthLoading] = useState(true);
   const [document, setDocument] = useState<Document | null>(null);
@@ -32,8 +36,8 @@ export default function EditorPage() {
 
   const editor = useEditor({
     extensions: [
-      StarterKit,
-      Underline,
+      StarterKit.configure({ undoRedo: false }),
+      Collaboration.configure({ document: shared }),
       TextStyle,
       FontFamily,
       Color,
@@ -41,22 +45,9 @@ export default function EditorPage() {
       TextAlign.configure({ types: ["heading", "paragraph"] }),
       Image.configure({ allowBase64: true, inline: true }),
     ],
-    content: "<p></p>",
     editable: false,
     immediatelyRender: false,
-    onUpdate: ({ editor: currentEditor }) => {
-      if (
-        socketRef.current?.readyState === WebSocket.OPEN &&
-        role !== "VIEWER"
-      ) {
-        socketRef.current.send(
-          JSON.stringify({
-            type: "document_update",
-            content: currentEditor.getJSON(),
-          })
-        );
-      }
-    },
+    shouldRerenderOnTransaction: false,
     editorProps: {
       attributes: {
         class: "w-full min-h-[550px] outline-none max-w-none focus:outline-none",
@@ -77,56 +68,92 @@ export default function EditorPage() {
 
   const connectToDocument = useCallback(
     (doc: Document) => {
-      socketRef.current?.close();
+      if (!editor) return;
       setDocument(doc);
-      setConnected(false);
+      let retry: ReturnType<typeof setTimeout>;
+      let delay = 500;
+      let stopped = false;
 
-      const socket = new WebSocket(`${WS_URL}?room=${doc.id}`);
-      socketRef.current = socket;
-
-      socket.onopen = () => setConnected(true);
-      socket.onmessage = (event) => {
-        try {
-          const data = JSON.parse(event.data);
-
-          if (data.type === "init") {
-            setRole(data.role);
-            if (!editor) return;
-
-            editor.setEditable(data.role !== "VIEWER");
-            if (!data.content) {
-              editor.commands.setContent("<p></p>", { emitUpdate: false });
+      const connect = () => {
+        const socket = new WebSocket(WS_URL + "?protocol=y1&room=" + encodeURIComponent(doc.id));
+        socket.binaryType = "arraybuffer";
+        socketRef.current = socket;
+        const send = (update: Uint8Array, origin: unknown) => {
+          if (origin !== socket && socket.readyState === WebSocket.OPEN) {
+            socket.send(update.slice());
+          }
+        };
+        socket.onmessage = (event) => {
+          if (stopped) return;
+          try {
+            if (event.data instanceof ArrayBuffer) {
+              Y.applyUpdate(shared, new Uint8Array(event.data), socket);
               return;
             }
-
-            try {
-              let content = JSON.parse(data.content);
-              if (content.type === "document_update" && content.content) {
-                content = content.content;
+            const data = JSON.parse(event.data);
+            if (data.type === "init") {
+              if (typeof data.legacy === "string") {
+                let content = data.legacy || "<p></p>";
+                try {
+                  const parsed = JSON.parse(content);
+                  content = parsed.type === "document_update" ? parsed.content : parsed;
+                } catch {
+                  // Older documents may contain HTML.
+                }
+                // Concurrent first readers must create identical Yjs item IDs.
+                const seed = new Y.Doc();
+                seed.clientID = 1;
+                const root = createDocument(content, editor.schema, {}, { errorOnInvalidContent: true });
+                prosemirrorToYXmlFragment(root, seed.getXmlFragment("default"));
+                Y.applyUpdate(shared, Y.encodeStateAsUpdate(seed), socket);
+                seed.destroy();
               }
-              editor.commands.setContent(content, { emitUpdate: false });
-            } catch {
-              editor.commands.setContent(data.content, { emitUpdate: false });
+              const writable = data.role === "OWNER" || data.role === "EDITOR";
+              if (writable) {
+                // Recover edits that were in flight when the connection dropped.
+                send(Y.encodeStateAsUpdate(shared, Uint8Array.from(data.vector)), null);
+                shared.on("update", send);
+              }
+              editor.setEditable(writable, false);
+              setRole(data.role);
+              setConnected(true);
+              delay = 500;
+            } else if (data.type === "active_users_update") {
+              setActiveUsers(data.activeUsers);
             }
-          } else if (data.type === "document_update" && editor) {
-            if (JSON.stringify(editor.getJSON()) !== JSON.stringify(data.content)) {
-              editor.commands.setContent(data.content, { emitUpdate: false });
-            }
-          } else if (data.type === "active_users_update") {
-            setActiveUsers(data.activeUsers);
+          } catch (error) {
+            console.error("Failed to synchronize document", error);
+            stopped = true;
+            editor.setEditable(false, false);
+            setConnected(false);
+            socket.close();
           }
-        } catch {
-          console.error("Received an invalid editor message");
-        }
+        };
+        socket.onclose = ({ code }) => {
+          shared.off("update", send);
+          if (stopped) return;
+          editor.setEditable(false, false);
+          setConnected(false);
+          setActiveUsers([]);
+          if (code !== 1008 && code !== 1000) {
+            retry = setTimeout(connect, delay);
+            delay = Math.min(delay * 2, 10000);
+          }
+        };
       };
-      socket.onerror = () => setConnected(false);
-      socket.onclose = () => setConnected(false);
+      connect();
+      return () => {
+        stopped = true;
+        clearTimeout(retry);
+        socketRef.current?.close();
+      };
     },
-    [editor]
+    [editor, shared]
   );
 
   useEffect(() => {
-    if (!user) return;
+    if (!user || !editor) return;
+    let disconnect: (() => void) | undefined;
 
     let cancelled = false;
     const documentId = new URLSearchParams(window.location.search).get("id");
@@ -149,7 +176,7 @@ export default function EditorPage() {
           router.replace("/");
           return;
         }
-        connectToDocument(selectedDocument);
+        disconnect = connectToDocument(selectedDocument);
       })
       .catch((error) => {
         console.error(error);
@@ -158,14 +185,12 @@ export default function EditorPage() {
 
     return () => {
       cancelled = true;
-      socketRef.current?.close();
+      disconnect?.();
     };
-  }, [connectToDocument, router, user]);
-
-  useEffect(() => () => socketRef.current?.close(), []);
+  }, [connectToDocument, editor, router, user]);
 
   const handleBack = () => {
-    socketRef.current?.close();
+    socketRef.current?.close(1000);
     router.push("/");
   };
 

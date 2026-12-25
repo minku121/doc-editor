@@ -2,34 +2,64 @@ import { WebSocketServer, WebSocket } from "ws";
 import http from "http";
 import jwt from "jsonwebtoken";
 import prisma from "../core/db";
-import { rooms, documentStates, ClientObj } from "./store";
+import { rooms, ClientObj } from "./store";
+import * as Y from "yjs";
 
 const JWT_SECRET = process.env.JWT_SECRET || "supersecretkey";
-const DOCUMENT_SAVE_DEBOUNCE_MS = 750;
-const documentSaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const prefix = "y1:";
+class LiveDocument {
+  readonly doc = new Y.Doc();
+  legacy?: string;
+  timer?: ReturnType<typeof setTimeout>;
+  saving = false;
+  dirty = false;
 
-const persistDocument = async (roomId: string, content: string) => {
-  try {
-    await prisma.document.update({
-      where: { id: roomId },
-      data: { content },
+  constructor(readonly id: string, content: string) {
+    if (content.startsWith(prefix)) {
+      Y.applyUpdate(this.doc, Buffer.from(content.slice(prefix.length), "base64"));
+    } else {
+      this.legacy = content;
+    }
+    this.doc.on("update", (update: Uint8Array, sender: WebSocket) => {
+      this.legacy = undefined;
+      this.dirty = true;
+      rooms.get(id)?.forEach(({ socket }) => {
+        if (socket !== sender && socket.readyState === WebSocket.OPEN) socket.send(update);
+      });
+      this.schedule();
     });
-  } catch (error) {
-    console.error(`Failed to persist document ${roomId}`, error);
   }
-};
 
-const scheduleDocumentPersistence = (roomId: string, content: string) => {
-  const existingTimer = documentSaveTimers.get(roomId);
-  if (existingTimer) clearTimeout(existingTimer);
+  schedule() {
+    if (!this.timer) this.timer = setTimeout(() => void this.flush(), 3000);
+  }
 
-  const timer = setTimeout(() => {
-    documentSaveTimers.delete(roomId);
-    void persistDocument(roomId, content);
-  }, DOCUMENT_SAVE_DEBOUNCE_MS);
-
-  documentSaveTimers.set(roomId, timer);
-};
+  async flush() {
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    if (this.saving) return;
+    if (this.dirty) {
+      this.saving = true;
+      this.dirty = false;
+      try {
+        const content = prefix + Buffer.from(Y.encodeStateAsUpdate(this.doc)).toString("base64");
+        await prisma.document.update({ where: { id: this.id }, data: { content } });
+      } catch (error) {
+        console.error("Document save failed", this.id, error);
+        this.dirty = true;
+        this.schedule();
+      } finally {
+        this.saving = false;
+      }
+    }
+    if (!rooms.has(this.id) && !this.timer) {
+      if (this.dirty) return void this.flush();
+      live.delete(this.id);
+      this.doc.destroy();
+    }
+  }
+}
+const live = new Map<string, LiveDocument>();
 
 export const setupWebSocket = (server: http.Server) => {
   const wss = new WebSocketServer({ server });
@@ -51,8 +81,8 @@ export const setupWebSocket = (server: http.Server) => {
       token = cookies.token || "";
     }
 
-    if (!roomId || !token) {
-      socket.close(1008, "Missing room or token");
+    if (!roomId || !token || url.searchParams.get("protocol") !== "y1") {
+      socket.close(1008, "Reload editor or sign in");
       return;
     }
 
@@ -68,7 +98,7 @@ export const setupWebSocket = (server: http.Server) => {
     // Check permissions
     const doc = await prisma.document.findUnique({
       where: { id: roomId },
-      include: { shares: { where: { userId } } }
+      select: { ownerId: true, shares: { where: { userId } } }
     });
 
     const joiningUser = await prisma.user.findUnique({ where: { id: userId } });
@@ -88,17 +118,18 @@ export const setupWebSocket = (server: http.Server) => {
       return;
     }
 
-    console.log(`User ${userId} joined ${roomId} as ${role}`);
+    if (socket.readyState !== WebSocket.OPEN) return;
+    let state = live.get(roomId);
+    if (!state) {
+      const saved = await prisma.document.findUnique({ where: { id: roomId }, select: { content: true } });
+      if (!saved || socket.readyState !== WebSocket.OPEN) return socket.close();
+      state = live.get(roomId) ?? new LiveDocument(roomId, saved.content);
+      live.set(roomId, state);
+    }
 
     if (!rooms.has(roomId)) rooms.set(roomId, new Set());
     const clientObj: ClientObj = { socket, role, user: { id: joiningUser.id, name: joiningUser.name, email: joiningUser.email } };
     const room = rooms.get(roomId)!;
-    room.forEach((client) => {
-      if (client.user.id === userId) {
-        client.socket.close(1000, "Replaced by a newer connection");
-        room.delete(client);
-      }
-    });
     room.add(clientObj);
 
     const broadcastActiveUsers = () => {
@@ -111,59 +142,29 @@ export const setupWebSocket = (server: http.Server) => {
       });
     };
 
-    const currentState = documentStates.get(roomId) || doc.content;
-    socket.send(JSON.stringify({ type: "init", role, content: currentState }));
+    if (state.legacy === undefined) socket.send(Y.encodeStateAsUpdate(state.doc));
+    socket.send(JSON.stringify({
+      type: "init", role, legacy: state.legacy, vector: Array.from(Y.encodeStateVector(state.doc)),
+    }));
     broadcastActiveUsers();
 
-    socket.on("message", async (data) => {
-      if (role === "VIEWER") {
-         return;
-      }
-
-      const message = data.toString();
+    socket.on("message", (data, binary) => {
+      if (role !== "OWNER" && role !== "EDITOR") return;
+      if (!binary || !Buffer.isBuffer(data)) return socket.close(1008, "Invalid update");
       try {
-        const parsed = JSON.parse(message);
-        if (parsed.type === "document_update") {
-          const docContentStr = JSON.stringify(parsed.content);
-          documentStates.set(roomId, docContentStr);
-          const roomClients = rooms.get(roomId);
-          if (roomClients) {
-            roomClients.forEach((client) => {
-              if (client.socket !== socket && client.socket.readyState === WebSocket.OPEN) {
-                client.socket.send(message);
-              }
-            });
-          }
-          scheduleDocumentPersistence(roomId, docContentStr);
-        }
+        Y.applyUpdate(state.doc, data, socket);
       } catch {
-        console.warn(`Ignoring invalid WebSocket message from user ${userId}`);
+        socket.close(1008, "Invalid update");
       }
     });
 
     socket.on("close", () => {
-      const roomClients = rooms.get(roomId);
-      if (roomClients) {
-        roomClients.delete(clientObj);
-        if (roomClients.size === 0) {
-          const pendingTimer = documentSaveTimers.get(roomId);
-          if (pendingTimer) {
-            clearTimeout(pendingTimer);
-            documentSaveTimers.delete(roomId);
-            const latestContent = documentStates.get(roomId);
-            if (latestContent) void persistDocument(roomId, latestContent);
-          }
-          rooms.delete(roomId);
-          documentStates.delete(roomId);
-        } else {
-          const activeUsers = Array.from(roomClients).map(c => ({ id: c.user.id, name: c.user.name, email: c.user.email, role: c.role }));
-          const msg = JSON.stringify({ type: "active_users_update", activeUsers });
-          roomClients.forEach(c => {
-            if (c.socket.readyState === WebSocket.OPEN) {
-              c.socket.send(msg);
-            }
-          });
-        }
+      room.delete(clientObj);
+      if (room.size === 0) {
+        rooms.delete(roomId);
+        void state.flush();
+      } else {
+        broadcastActiveUsers();
       }
     });
   });
